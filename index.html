@@ -149,6 +149,10 @@
       .iconButton { display:inline-grid; place-items:center; width:32px; height:32px; padding:5px; border:1px solid var(--border); border-radius:10px; color:var(--muted); background:rgba(255,255,255,0.04); }
       .iconButton:hover:not(:disabled) { color:#fca5a5; border-color:rgba(251,113,133,0.45); background:rgba(251,113,133,0.09); }
       .iconButton svg { width:16px; height:16px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
+      .areaAction { display:inline-grid; place-items:center; width:38px; height:32px; padding:4px; border:1px solid var(--border); border-radius:10px; background:rgba(255,255,255,.04); color:var(--text); }
+      .areaAction:hover:not(:disabled) { color:var(--accent); border-color:currentColor; }
+      .areaAction:disabled { opacity:.45; }
+      .areaAction svg { width:27px; height:22px; fill:none; stroke:currentColor; stroke-width:1.7; stroke-linecap:round; stroke-linejoin:round; }
       @media (max-width: 560px) { .mapSearch { top:8px; left:8px; width:min(350px, calc(100% - 16px)); } .leaflet-top.leaflet-left { top:74px; } }
       .toast {
         position: absolute;
@@ -488,6 +492,13 @@
                 </span>
                 <span id="buildingOutlineStatus" class="buildingOutlineStatus" role="status" aria-live="polite" hidden></span>
                 <button id="downloadSavedResults" class="btnMini" type="button" disabled>Download Results (0)</button>
+                <button id="exportAnalysisAreas" class="areaAction" type="button" title="Flächen exportieren (0)" aria-label="Flächen exportieren" disabled>
+                  <svg viewBox="0 0 30 24" aria-hidden="true"><path d="M13 20H3V5h13v6 M3 9h1 M16 5h1 M19 16h9m-4-4 4 4-4 4"/><rect x="1.5" y="3.5" width="3" height="3" rx=".5"/><rect x="14.5" y="3.5" width="3" height="3" rx=".5"/><rect x="1.5" y="18.5" width="3" height="3" rx=".5"/></svg>
+                </button>
+                <button id="importAnalysisAreas" class="areaAction" type="button" title="Flächen importieren" aria-label="Flächen importieren">
+                  <svg viewBox="0 0 30 24" aria-hidden="true"><path d="M13 20H3V5h13v6 M28 16h-9m4-4-4 4 4 4"/><rect x="1.5" y="3.5" width="3" height="3" rx=".5"/><rect x="14.5" y="3.5" width="3" height="3" rx=".5"/><rect x="1.5" y="18.5" width="3" height="3" rx=".5"/></svg>
+                </button>
+                <input id="analysisAreasFile" type="file" accept=".geojson,.json,application/geo+json,application/json" hidden />
                 <button id="clearSavedResults" class="iconButton" type="button" title="Alle gespeicherten Treffer löschen – mit Sicherheitsabfrage" aria-label="Alle gespeicherten Treffer löschen – mit Sicherheitsabfrage" disabled>
                   <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3m3 0-.8 13H6.8L6 7m4 4v5m4-5v5" /></svg>
                 </button>
@@ -801,6 +812,7 @@
       const buildingOutlineGroup = L.layerGroup().addTo(map);
       const overlayGroup = L.layerGroup().addTo(map);
       const ANALYSIS_AREAS_STORAGE_KEY = "lostplace_analysis_areas_v1";
+      const ANALYSIS_AREAS_EXPORT_KEY = "lostplace_analysis_areas_export_v1";
       let analysisAreaHistory = [];
       L.control.scale({ position:"bottomleft", metric:true, imperial:false, maxWidth:180 }).addTo(map);
       let gpsMarker = null, gpsAccuracy = null;
@@ -4139,7 +4151,8 @@
         if (!bounds) return null;
         const north = Number(bounds.north), south = Number(bounds.south);
         const east = Number(bounds.east), west = Number(bounds.west);
-        if (![north, south, east, west].every(Number.isFinite) || north <= south || east <= west) return null;
+        if (![north, south, east, west].every(Number.isFinite) || north <= south || east <= west ||
+            north > 90 || south < -90 || east > 180 || west < -180) return null;
         return { north, south, east, west };
       }
 
@@ -4174,6 +4187,104 @@
         ];
       }
 
+      function analysisAreasFingerprint() {
+        return JSON.stringify(analysisAreaHistory.map(item => [item.id, item.bounds.north,
+          item.bounds.south, item.bounds.east, item.bounds.west]).sort((a, b) => a[0].localeCompare(b[0])));
+      }
+
+      let exportedAreasFingerprint = null;
+      try { exportedAreasFingerprint = localStorage.getItem(ANALYSIS_AREAS_EXPORT_KEY); } catch {}
+
+      function updateAreaExportButton() {
+        const button = $("exportAnalysisAreas");
+        if (!button) return;
+        button.title = "Flächen exportieren (" + analysisAreaHistory.length + ")";
+        button.setAttribute("aria-label", button.title);
+        button.disabled = !analysisAreaHistory.length;
+      }
+
+      function exportAnalysisAreas() {
+        if (!analysisAreaHistory.length) return;
+        const fingerprint = analysisAreasFingerprint();
+        const data = { type: "FeatureCollection", features: analysisAreaHistory.map(item => {
+          const b = item.bounds;
+          return { type: "Feature", properties: { id: item.id, analyzedAt: item.at || null },
+            geometry: { type: "Polygon", coordinates: [[[b.west, b.south], [b.east, b.south],
+              [b.east, b.north], [b.west, b.north], [b.west, b.south]]] } };
+        }) };
+        try {
+          const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/geo+json;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const link = document.createElement("a");
+          link.href = url;
+          link.download = "LostplaceFinder-Flaechen-" + new Date().toISOString().slice(0, 10) + ".geojson";
+          document.body.appendChild(link);
+          link.click();
+          link.remove();
+          window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+          exportedAreasFingerprint = fingerprint;
+          try { localStorage.setItem(ANALYSIS_AREAS_EXPORT_KEY, fingerprint); } catch {}
+          toast("Flächenexport vorbereitet", analysisAreaHistory.length + " Flächen wurden als GeoJSON zum Download übergeben.");
+        } catch (error) {
+          console.warn("Flächenexport fehlgeschlagen", error);
+          toast("Flächenexport fehlgeschlagen", "Der Browser konnte die GeoJSON-Datei nicht erstellen.");
+        }
+      }
+
+      $("exportAnalysisAreas").addEventListener("click", exportAnalysisAreas);
+      function parseAnalysisAreasGeoJSON(data) {
+        const features = data?.type === "FeatureCollection" ? data.features : [data];
+        if (!Array.isArray(features) || !features.length) throw new Error("Keine Flächen gefunden.");
+        return features.map((feature, index) => {
+          const geometry = feature?.type === "Feature" ? feature.geometry : feature;
+          const rings = geometry?.coordinates;
+          if (geometry?.type !== "Polygon" || !Array.isArray(rings) || rings.length !== 1 ||
+              !Array.isArray(rings[0]) || rings[0].length !== 5) throw new Error("Fläche " + (index + 1) + " ist kein Rechteck ohne Löcher.");
+          const points = rings[0];
+          if (!points.every(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]))) throw new Error("Ungültige Koordinaten in Fläche " + (index + 1) + ".");
+          const xs = points.slice(0, 4).map(p => p[0]), ys = points.slice(0, 4).map(p => p[1]);
+          const bounds = normalizeAnalysisAreaBounds({ west: Math.min(...xs), east: Math.max(...xs), south: Math.min(...ys), north: Math.max(...ys) });
+          const corners = new Set(points.slice(0, 4).map(p => p[0] + "," + p[1]));
+          if (!bounds || corners.size !== 4 || points[0][0] !== points[4][0] || points[0][1] !== points[4][1] ||
+              points.slice(0, 4).some((p, i) => (p[0] !== bounds.west && p[0] !== bounds.east) ||
+                (p[1] !== bounds.south && p[1] !== bounds.north) ||
+                (p[0] !== points[i + 1][0] && p[1] !== points[i + 1][1]))) throw new Error("Fläche " + (index + 1) + " ist kein gültiges Rechteck.");
+          const at = feature?.properties?.analyzedAt;
+          return { bounds, at: typeof at === "string" && Number.isFinite(Date.parse(at)) ? at : "" };
+        });
+      }
+
+      $("importAnalysisAreas").addEventListener("click", () => $("analysisAreasFile").click());
+      $("analysisAreasFile").addEventListener("change", async event => {
+        const input = event.currentTarget, file = input.files?.[0];
+        if (!file) return;
+        try {
+          const imported = parseAnalysisAreasGeoJSON(JSON.parse(await file.text()));
+          const next = [...analysisAreaHistory];
+          const key = b => [b.north, b.south, b.east, b.west].join(",");
+          const seen = new Set(next.map(item => key(item.bounds)));
+          let added = 0;
+          for (const item of imported) {
+            if (seen.has(key(item.bounds))) continue;
+            seen.add(key(item.bounds));
+            next.push({ id: createAnalysisAreaId(), bounds: item.bounds, at: item.at });
+            added++;
+          }
+          localStorage.setItem(ANALYSIS_AREAS_STORAGE_KEY, JSON.stringify(next));
+          analysisAreaHistory = next;
+          updateAreaExportButton();
+          updateAnalysisAreaOverlay();
+          toast("Flächenimport abgeschlossen", added + " hinzugefügt, " + (imported.length - added) + " bereits vorhanden.");
+        } catch (error) {
+          toast("Flächenimport fehlgeschlagen", error.message || "Datei konnte nicht gelesen werden.");
+        } finally { input.value = ""; }
+      });
+      window.addEventListener("beforeunload", event => {
+        if (!analysisAreaHistory.length || analysisAreasFingerprint() === exportedAreasFingerprint) return;
+        event.preventDefault();
+        event.returnValue = "";
+      });
+
       function sameAnalysisArea(a, b) {
         const latScale = 111320;
         const centerLat = (a.north + a.south + b.north + b.south) / 4;
@@ -4194,6 +4305,7 @@
 
         try { localStorage.setItem(ANALYSIS_AREAS_STORAGE_KEY, JSON.stringify(analysisAreaHistory)); }
         catch (error) { console.warn("Analyseflächen konnten nicht dauerhaft gespeichert werden", error); }
+        updateAreaExportButton();
         updateAnalysisAreaOverlay();
       }
 
@@ -4211,6 +4323,7 @@
           return false;
         }
         analysisAreaHistory = nextHistory;
+        updateAreaExportButton();
         map.closePopup();
         updateAnalysisAreaOverlay();
         toast("Flächenmarkierung gelöscht", "Die ausgewählte alte Analysefläche wurde von der Karte und aus dem gespeicherten Verlauf entfernt.");
@@ -4262,6 +4375,7 @@
       }
 
       analysisAreaHistory = loadAnalysisAreaHistory();
+      updateAreaExportButton();
 
       function setAnalysisStatus(state, label, detail) {
         $("analysisState").dataset.state = state;
