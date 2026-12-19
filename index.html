@@ -577,7 +577,7 @@
             const key = lat.toFixed(6) + "," + lng.toFixed(6);
             if (seen.has(key)) return hits;
             seen.add(key);
-            hits.push({ lat, lng, createdAt: String(item.createdAt || "") });
+            hits.push({ lat, lng, createdAt: String(item.createdAt || ""), source: item.source === "manual" ? "manual" : "confirmed" });
             return hits;
           }, []);
         } catch (e) {
@@ -593,6 +593,40 @@
       let selectedCandidateId = null;
       let map = null;
       let savedHits = loadSavedHits();
+      function savedHitKey(hit) {
+        return Number(hit.lat).toFixed(6) + "," + Number(hit.lng).toFixed(6);
+      }
+      function persistDownloadHit(lat, lng, source) {
+        // Read the latest stored list before appending, including changes from another tab.
+        try {
+          const current = loadSavedHits();
+          const key = savedHitKey({ lat, lng });
+          const index = current.findIndex(hit => savedHitKey(hit) === key);
+          if (index >= 0) {
+            if (source === "confirmed" && current[index].source === "manual") {
+              current[index] = { ...current[index], source: "confirmed" };
+              localStorage.setItem(SAVED_HITS_KEY, JSON.stringify(current));
+            }
+            savedHits = current; return "duplicate";
+          }
+          const next = [...current, { lat: Number(Number(lat).toFixed(6)), lng: Number(Number(lng).toFixed(6)), createdAt: nowIso(), source }];
+          localStorage.setItem(SAVED_HITS_KEY, JSON.stringify(next));
+          savedHits = next;
+          return "saved";
+        } catch (error) { console.warn("Download-Ergebnis konnte nicht gespeichert werden.", error); return "error"; }
+      }
+      function removeSavedManualHit(candidate) {
+        try {
+          const key = savedHitKey(candidate);
+          const next = loadSavedHits().filter(hit => !(hit.source === "manual" && savedHitKey(hit) === key));
+          localStorage.setItem(SAVED_HITS_KEY, JSON.stringify(next));
+          savedHits = next;
+          return true;
+        } catch (error) { console.warn("Punkt konnte nicht entfernt werden.", error); return false; }
+      }
+      window.addEventListener("storage", event => {
+        if (event.key === SAVED_HITS_KEY || event.key === null) { savedHits = loadSavedHits(); updateSavedHitsUI(); }
+      });
 
       function getDownloadResultRows(saved = savedHits, candidates = null) {
         const rows = [], seen = new Set();
@@ -603,8 +637,7 @@
           if (seen.has(key)) return;
           seen.add(key); rows.push({ lat: Number(lat.toFixed(6)), lng: Number(lng.toFixed(6)) });
         };
-        // Download Results contains explicitly confirmed "Ja" hits plus intentionally
-        // added manual map points. Unconfirmed analysis candidates are not export rows.
+        // Confirmed hits and manual points are persisted independently of each analysis.
         const sourceCandidates = Array.isArray(candidates)
           ? candidates.filter(candidate => candidate?.manualEntry)
           : (analysis.candidates || []).filter(candidate => candidate?.manualEntry);
@@ -673,18 +706,12 @@
         if (!point || !Number.isFinite(Number(point.lat)) || !Number.isFinite(Number(point.lng))) return "no-coordinate";
         const lat = Number(Number(point.lat).toFixed(6)), lng = Number(Number(point.lng).toFixed(6));
         const key = lat.toFixed(6) + "," + lng.toFixed(6);
-        if (savedHits.some(hit => hit.lat.toFixed(6) + "," + hit.lng.toFixed(6) === key)) {
-          updateSavedHitsUI();
-          return "duplicate";
-        }
         try {
-          savedHits = [...savedHits, { lat, lng, createdAt: nowIso() }];
-          localStorage.setItem(SAVED_HITS_KEY, JSON.stringify(savedHits));
+          const result = persistDownloadHit(lat, lng, "confirmed");
           updateSavedHitsUI();
-          return "saved";
+          return result;
         } catch (error) {
-          // Roll back the in-memory change when browser storage rejects the write.
-          savedHits = savedHits.filter(hit => hit.lat.toFixed(6) + "," + hit.lng.toFixed(6) !== key);
+          savedHits = loadSavedHits();
           console.warn("Treffer konnte nicht dauerhaft gespeichert werden.", error);
           updateSavedHitsUI();
           return "error";
@@ -1951,6 +1978,7 @@
           if (!button) { selectCandidateInList(id, false); return; }
           const action = button.dataset.act;
           if (action === "remove-manual" && candidate.manualEntry) {
+            if (!removeSavedManualHit(candidate)) { toast("Entfernen fehlgeschlagen", "Der gespeicherte Punkt konnte nicht entfernt werden."); return; }
             analysis.candidates = analysis.candidates.filter(item => item.id !== id);
             if (selectedCandidateId === id) selectedCandidateId = null;
             renderResults(); updateMapOverlay();
@@ -3654,6 +3682,9 @@
       function addManualMapHit(latlng) {
         const lat = Number(latlng?.lat), lng = Number(latlng?.lng);
         if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+        const saved = persistDownloadHit(lat, lng, "manual");
+        if (saved === "error") { toast("Speichern fehlgeschlagen", "Der Punkt konnte nicht in Download Results gespeichert werden."); return; }
+        updateSavedHitsUI();
         const existing = analysis.candidates.find(candidate => candidate.manualEntry && mapPointMatchesCandidate(candidate, { lat, lng }));
         if (existing) {
           selectedCandidateId = existing.id; renderResults(); updateMapOverlay();
